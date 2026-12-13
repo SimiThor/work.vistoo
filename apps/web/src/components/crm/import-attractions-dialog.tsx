@@ -12,6 +12,8 @@ import {
   IMPORT_ACCEPT,
   IMPORT_EXAMPLE_JSON,
   IMPORT_FIELD_LABEL,
+  IMPORT_FIELDS as FIELDS,
+  contactNameOf,
   IMPORT_MAX_BYTES,
   ImportError,
   parseImport,
@@ -22,7 +24,6 @@ import { cn } from "@/lib/utils";
 import { createAttractionSchema, type AttractionDTO } from "@vistoo/domain/crm";
 import { fieldErrorsFrom } from "@vistoo/domain/validation";
 
-const FIELDS: ImportField[] = ["name", "city", "contactName", "email"];
 const CONCURRENCY = 4;
 
 type Draft = ImportRow & {
@@ -36,12 +37,24 @@ type Draft = ImportRow & {
 
 const normName = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
 
+/** What the CRM stores for one row: first + last name become the contact name. */
+const toInput = (r: ImportRow) => ({
+  name: r.name,
+  city: r.city,
+  country: r.country,
+  contactName: contactNameOf(r),
+  email: r.email,
+});
+
 /** Same rule the server applies (shared schema), run per row for inline feedback. */
 function validate(row: ImportRow): Partial<Record<ImportField, string>> {
-  const res = createAttractionSchema.safeParse(row);
+  const res = createAttractionSchema.safeParse(toInput(row));
   if (res.success) return {};
-  const errs = fieldErrorsFrom(res.error) as Record<string, string>;
-  return Object.fromEntries(FIELDS.filter((f) => errs[f]).map((f) => [f, errs[f]]));
+  const errs = fieldErrorsFrom(res.error);
+  const out: Partial<Record<ImportField, string>> = {};
+  for (const f of FIELDS) if (errs[f]) out[f] = errs[f];
+  if (errs.contactName) out.lastName = errs.contactName;
+  return out;
 }
 
 export type LoadedImport = { fileName: string; rows: Draft[] } | { error: string };
@@ -124,13 +137,7 @@ export function ImportAttractionsDialog({
     setProgress({ done: 0, total: queue.length });
     const worker = async () => {
       for (let r = queue.shift(); r; r = queue.shift()) {
-        const res = await createAttractionAction({
-          id: r.key,
-          name: r.name,
-          city: r.city,
-          contactName: r.contactName,
-          email: r.email,
-        });
+        const res = await createAttractionAction({ id: r.key, ...toInput(r) });
         if (res.ok) {
           succeeded.add(r.key);
           onImported(res.data);
@@ -173,13 +180,13 @@ export function ImportAttractionsDialog({
         onOpenChange(o);
       }}
     >
-      <DialogContent className={cn("max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto]", rows ? "sm:max-w-5xl" : "sm:max-w-lg")}>
+      <DialogContent className={cn("max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto]", rows ? "sm:max-w-6xl" : "sm:max-w-lg")}>
         <DialogHeader>
           <DialogTitle>Attraktionen importieren</DialogTitle>
           <DialogDescription>
             {rows
               ? `${rows.length} ${rows.length === 1 ? "Eintrag" : "Einträge"} aus „${fileName}“. Prüfe die Felder und passe sie bei Bedarf an.`
-              : "Zieh eine JSON-, CSV- oder XML-Datei hierher. Name, Ort, Ansprechpartner und E-Mail werden automatisch erkannt."}
+              : "Zieh eine JSON-, CSV- oder XML-Datei hierher. Name, Stadt, Land, Vor- und Nachname des Ansprechpartners und E-Mail werden automatisch erkannt."}
           </DialogDescription>
         </DialogHeader>
 
@@ -233,7 +240,7 @@ export function ImportAttractionsDialog({
           </div>
         ) : (
           <div className="min-h-0 overflow-auto rounded-xl border">
-            <table className="w-full min-w-[720px] text-sm">
+            <table className="w-full min-w-[1040px] text-sm">
               <caption className="sr-only">Einträge zum Import</caption>
               <thead className="sticky top-0 z-10 border-b bg-popover text-left text-xs whitespace-nowrap text-muted-foreground">
                 <tr>
@@ -248,7 +255,7 @@ export function ImportAttractionsDialog({
                     />
                   </th>
                   {FIELDS.map((f) => (
-                    <th key={f} scope="col" className="px-1.5 py-2 font-medium">
+                    <th key={f} scope="col" className={cn("px-1.5 py-2 font-medium", (f === "name" || f === "email") && "w-[22%]")}>
                       {IMPORT_FIELD_LABEL[f]}
                       {f === "name" && <span className="text-destructive"> *</span>}
                     </th>

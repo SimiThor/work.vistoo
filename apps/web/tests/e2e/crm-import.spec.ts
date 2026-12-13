@@ -50,9 +50,9 @@ test("JSON import: prefilled, editable, duplicates and invalid rows handled", as
   await expect(dialog().getByText("Datei hierher ziehen")).toBeVisible();
 
   const file = [
-    { name: "Festung Hohensalzburg", ort: "Salzburg", ansprechpartner: "Anna Huber", "E-Mail": "Anna.Huber@example.at" },
+    { name: "Festung Hohensalzburg", Stadt: "Salzburg", Land: "Österreich", Vorname: "Anna", Nachname: "Huber", "E-Mail": "Anna.Huber@example.at" },
     { title: "Schloss Schönbrunn", city: "Wien", contact: { name: "Markus Berger", email: "m.berger@example.at" } },
-    { Attraktion: "Therme Bad Ischl", Standort: "Bad Ischl", Kontaktperson: "Eva Moser", Mail: "eva-at-example" },
+    { Attraktion: "Therme Bad Ischl", Standort: "Bad Ischl", country: "Austria", Kontaktperson: "Eva Maria Moser", Mail: "eva-at-example" },
   ];
   await dialog()
     .locator('input[type="file"]')
@@ -60,10 +60,17 @@ test("JSON import: prefilled, editable, duplicates and invalid rows handled", as
 
   await expect(dialog()).toContainText("3 Einträge aus „attraktionen.json“");
   await expect(cell("Attraktion", 1)).toHaveValue("Festung Hohensalzburg");
-  await expect(cell("Ort", 1)).toHaveValue("Salzburg");
-  await expect(cell("Ansprechpartner", 1)).toHaveValue("Anna Huber");
+  await expect(cell("Stadt", 1)).toHaveValue("Salzburg");
+  await expect(cell("Land", 1)).toHaveValue("Österreich");
+  await expect(cell("Vorname", 1)).toHaveValue("Anna");
+  await expect(cell("Nachname", 1)).toHaveValue("Huber");
   await expect(cell("E-Mail", 1)).toHaveValue("Anna.Huber@example.at");
-  await expect(cell("Ansprechpartner", 2)).toHaveValue("Markus Berger");
+  // A single full name is split: last word = last name.
+  await expect(cell("Vorname", 2)).toHaveValue("Markus");
+  await expect(cell("Nachname", 2)).toHaveValue("Berger");
+  await expect(cell("Vorname", 3)).toHaveValue("Eva Maria");
+  await expect(cell("Nachname", 3)).toHaveValue("Moser");
+  await expect(cell("Land", 3)).toHaveValue("Austria");
   await expect(cell("E-Mail", 2)).toHaveValue("m.berger@example.at");
 
   // Already in the CRM → deselected.
@@ -74,7 +81,7 @@ test("JSON import: prefilled, editable, duplicates and invalid rows handled", as
   await expect(dialog().getByText("Zeile 3 (Therme Bad Ischl): Bitte gib eine gültige E-Mail-Adresse ein.")).toBeVisible();
   await expect(dialog().getByRole("button", { name: "2 Attraktionen importieren" })).toBeDisabled();
   await cell("E-Mail", 3).fill("eva@example.at");
-  await cell("Ort", 1).fill("Salzburg Stadt");
+  await cell("Stadt", 1).fill("Salzburg Stadt");
   await page.screenshot({ path: "test-results/crm-import-review.png" });
   await dialog().getByRole("button", { name: "2 Attraktionen importieren" }).click();
 
@@ -86,13 +93,14 @@ test("JSON import: prefilled, editable, duplicates and invalid rows handled", as
 
   // Contact data ended up on the attraction.
   await table().getByRole("button", { name: "Therme Bad Ischl" }).click();
-  await expect(page.getByRole("dialog").getByRole("textbox", { name: "Ansprechpartner" })).toHaveValue("Eva Moser");
+  await expect(page.getByRole("dialog").getByRole("textbox", { name: "Ansprechpartner" })).toHaveValue("Eva Maria Moser");
+  await expect(page.getByRole("dialog").getByRole("textbox", { name: "Land" })).toHaveValue("Austria");
   await expect(page.getByRole("dialog").getByRole("textbox", { name: "E-Mail" })).toHaveValue("eva@example.at");
   await page.keyboard.press("Escape");
 });
 
 test("a CSV dropped onto the page opens the import with it", async () => {
-  const csv = "Name;Ort;Ansprechpartner;E-Mail\nAlpenzoo;Innsbruck;Lena Gruber;lena@example.at\n";
+  const csv = "Name;Stadt;Land;Vorname;Nachname;E-Mail\nAlpenzoo;Innsbruck;Österreich;Lena;Gruber;lena@example.at\n";
   const transfer = await page.evaluateHandle((text) => {
     const dt = new DataTransfer();
     dt.items.add(new File([text], "liste.csv", { type: "text/csv" }));
@@ -102,7 +110,10 @@ test("a CSV dropped onto the page opens the import with it", async () => {
 
   await expect(dialog()).toContainText("1 Eintrag aus „liste.csv“");
   await expect(cell("Attraktion", 1)).toHaveValue("Alpenzoo");
+  await expect(cell("Land", 1)).toHaveValue("Österreich");
+  await expect(cell("Vorname", 1)).toHaveValue("Lena");
+  await expect(cell("Nachname", 1)).toHaveValue("Gruber");
   await expect(cell("E-Mail", 1)).toHaveValue("lena@example.at");
   await dialog().getByRole("button", { name: "1 Attraktion importieren" }).click();
-  await expect(table().getByRole("row").filter({ hasText: "Alpenzoo" })).toContainText("Innsbruck");
+  await expect(table().getByRole("row").filter({ hasText: "Alpenzoo" })).toContainText("Innsbruck, Österreich");
 });

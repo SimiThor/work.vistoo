@@ -1,18 +1,27 @@
 /**
  * Client-side parser for the CRM import (web only). Reads JSON, CSV or XML
- * and maps whatever field names the file uses onto the four import fields.
+ * and maps whatever field names the file uses onto the import fields.
  * Validation stays with the shared schema (`createAttractionSchema`).
  */
 
-export type ImportField = "name" | "city" | "contactName" | "email";
+export type ImportField = "name" | "city" | "country" | "firstName" | "lastName" | "email";
 export type ImportRow = Record<ImportField, string>;
+
+/** Column order of the preview and of a CSV without header row. */
+export const IMPORT_FIELDS: ImportField[] = ["name", "city", "country", "firstName", "lastName", "email"];
 
 export const IMPORT_FIELD_LABEL: Record<ImportField, string> = {
   name: "Attraktion",
-  city: "Ort",
-  contactName: "Ansprechpartner",
+  city: "Stadt",
+  country: "Land",
+  firstName: "Vorname",
+  lastName: "Nachname",
   email: "E-Mail",
 };
+
+/** The CRM stores one contact name: "Vorname Nachname". */
+export const contactNameOf = (r: Pick<ImportRow, "firstName" | "lastName">) =>
+  [r.firstName.trim(), r.lastName.trim()].filter(Boolean).join(" ");
 
 export const IMPORT_ACCEPT = ".json,.csv,.xml,.txt,application/json,text/csv,application/xml,text/xml";
 export const IMPORT_MAX_BYTES = 5 * 1024 * 1024;
@@ -29,9 +38,12 @@ function normalizeKey(key: string): string {
     .replace(/[^a-z0-9]/g, "");
 }
 
-const ALIASES: Record<ImportField, string[]> = {
+type MappedField = Exclude<ImportField, "firstName" | "lastName"> | "contactName";
+
+const ALIASES: Record<MappedField, string[]> = {
   name: ["name", "attraktion", "attraction", "attraktionsname", "attractionname", "titel", "title", "bezeichnung", "firma", "company", "unternehmen", "betrieb"],
   city: ["ort", "stadt", "city", "standort", "location", "place", "gemeinde", "town", "plzort", "wohnort", "address.city", "adresseort", "adressestadt", "addresscity"],
+  country: ["land", "country", "staat", "nation", "adresseland", "addresscountry", "countryname"],
   contactName: [
     "ansprechpartner",
     "ansprechperson",
@@ -46,43 +58,48 @@ const ALIASES: Record<ImportField, string[]> = {
   ],
   email: ["email", "mail", "emailadresse", "mailadresse", "emailaddress", "ansprechpartneremail", "kontaktemail", "contactemail"],
 };
-const ALIAS_LOOKUP = new Map<string, ImportField>(
-  (Object.entries(ALIASES) as [ImportField, string[]][]).flatMap(([field, keys]) => keys.map((k) => [normalizeKey(k), field])),
+const ALIAS_LOOKUP = new Map<string, MappedField>(
+  (Object.entries(ALIASES) as [MappedField, string[]][]).flatMap(([field, keys]) => keys.map((k) => [normalizeKey(k), field])),
 );
 
 /** Exact alias first, then a loose guess (any key with "mail" is the e-mail, …). */
-function fieldFor(key: string): ImportField | null {
+function fieldFor(key: string): MappedField | null {
   const k = normalizeKey(key);
   const exact = ALIAS_LOOKUP.get(k);
   if (exact) return exact;
   if (k.includes("mail")) return "email";
   if (k.startsWith("ansprechpartner") || k.startsWith("kontakt") || k.startsWith("contact")) return "contactName";
   if (k.endsWith("ort") || k.endsWith("city") || k.endsWith("stadt")) return "city";
+  if (k.endsWith("land") || k.endsWith("country")) return "country";
   return null;
 }
 
 /** Maps one flat record onto the import fields; the first non-empty match per field wins. */
 function toRow(record: Record<string, string>): ImportRow {
-  const row: ImportRow = { name: "", city: "", contactName: "", email: "" };
-  let first = "";
-  let last = "";
+  const row: ImportRow = { name: "", city: "", country: "", firstName: "", lastName: "", email: "" };
+  let contactName = "";
   for (const [key, raw] of Object.entries(record)) {
     const value = raw.replace(/\s+/g, " ").trim();
     if (!value) continue;
     const k = normalizeKey(key);
-    // Separate first/last name columns ("Vorname", "contact.lastName") are joined into the contact.
     if (/(vorname|firstname|givenname)$/.test(k)) {
-      first ||= value;
+      row.firstName ||= value;
       continue;
     }
     if (/(nachname|lastname|familyname|surname)$/.test(k)) {
-      last ||= value;
+      row.lastName ||= value;
       continue;
     }
     const field = fieldFor(key);
-    if (field && !row[field]) row[field] = field === "email" ? value.replace(/^mailto:/i, "") : value;
+    if (field === "contactName") contactName ||= value;
+    else if (field && !row[field]) row[field] = field === "email" ? value.replace(/^mailto:/i, "") : value;
   }
-  if (!row.contactName) row.contactName = [first, last].filter(Boolean).join(" ");
+  // Only a full name given ("Anna Maria Huber"): the last word is the last name.
+  if (!row.firstName && !row.lastName && contactName) {
+    const i = contactName.lastIndexOf(" ");
+    row.firstName = i > 0 ? contactName.slice(0, i) : "";
+    row.lastName = i > 0 ? contactName.slice(i + 1) : contactName;
+  }
   return row;
 }
 
@@ -181,8 +198,7 @@ function parseCsv(text: string): Record<string, string>[] {
   const hasHeader = header.some((h) => fieldFor(h));
   if (!hasHeader) {
     // No recognisable header: assume the documented column order.
-    const order: ImportField[] = ["name", "city", "contactName", "email"];
-    return rows.map((r) => Object.fromEntries(order.map((f, i) => [f, r[i] ?? ""])));
+    return rows.map((r) => Object.fromEntries(IMPORT_FIELDS.map((f, i) => [f, r[i] ?? ""])));
   }
   return rows.slice(1).map((r) => Object.fromEntries(header.map((h, i) => [h || `col${i}`, r[i] ?? ""])));
 }
@@ -242,9 +258,9 @@ export function parseImport(fileName: string, rawText: string): { format: Import
   if (!text.trim()) throw new ImportError("Die Datei ist leer.");
   const format = detectFormat(fileName, text);
   const records = format === "json" ? parseJson(text) : format === "xml" ? parseXml(text) : parseCsv(text);
-  const rows = records.map(toRow).filter((r) => r.name || r.city || r.contactName || r.email);
+  const rows = records.map(toRow).filter((r) => IMPORT_FIELDS.some((f) => r[f]));
   if (rows.length === 0) {
-    throw new ImportError("Keine passenden Einträge gefunden. Erwartet werden Felder wie Name, Ort, Ansprechpartner und E-Mail.");
+    throw new ImportError("Keine passenden Einträge gefunden. Erwartet werden Felder wie Name, Stadt, Land, Vorname, Nachname und E-Mail.");
   }
   if (rows.length > IMPORT_MAX_ROWS) {
     throw new ImportError(`Die Datei enthält ${rows.length} Einträge – höchstens ${IMPORT_MAX_ROWS} pro Import.`);
@@ -255,8 +271,8 @@ export function parseImport(fileName: string, rawText: string): { format: Import
 /** Example file offered for download in the dialog. */
 export const IMPORT_EXAMPLE_JSON = JSON.stringify(
   [
-    { name: "Festung Hohensalzburg", ort: "Salzburg", ansprechpartner: "Anna Huber", email: "anna.huber@example.at" },
-    { name: "Schloss Schönbrunn", ort: "Wien", ansprechpartner: "Markus Berger", email: "m.berger@example.at" },
+    { name: "Festung Hohensalzburg", stadt: "Salzburg", land: "Österreich", vorname: "Anna", nachname: "Huber", email: "anna.huber@example.at" },
+    { name: "Schloss Schönbrunn", stadt: "Wien", land: "Österreich", vorname: "Markus", nachname: "Berger", email: "m.berger@example.at" },
   ],
   null,
   2,
