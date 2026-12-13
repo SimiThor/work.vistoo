@@ -1,6 +1,6 @@
 "use client";
 
-import { AlarmClock, ArrowDownUp, ChevronRight, CircleDot, Landmark, Plus, UserRound } from "lucide-react";
+import { AlarmClock, ArrowDownUp, ChevronRight, CircleDot, FileUp, Landmark, Plus, UserRound } from "lucide-react";
 import { useId, useMemo, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { createAttractionAction, updateAttractionAction } from "@/app/actions/crm";
@@ -29,6 +29,7 @@ import { formatInstantDate, formatShortDate } from "@vistoo/domain/dates";
 import { isOverdueDay } from "@vistoo/domain/todos";
 import { AttractionPanel } from "./attraction-panel";
 import { AttractionStatusSelect } from "./crm-shared";
+import { ImportAttractionsDialog, loadImportFile, type LoadedImport } from "./import-attractions-dialog";
 
 type Sort = "name" | "created" | "lastContact" | "followUp";
 const SORT_LABEL: Record<Sort, string> = {
@@ -73,6 +74,10 @@ export function AttractionsView({
   const [sort, setSort] = useState<Sort>("name");
   const [openId, setOpenId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
+  /** A file dropped on the page; the counter remounts the dialog so it starts from it. */
+  const [dropped, setDropped] = useState<{ n: number; loaded: LoadedImport | null }>({ n: 0, loaded: null });
+  const [fileOver, setFileOver] = useState(false);
   const people = useMemo(() => peopleMap(members, former), [members, former]);
   const today = useToday();
 
@@ -118,18 +123,61 @@ export function AttractionsView({
 
   const open = items.find((a) => a.id === openId);
 
+  const hasFiles = (e: React.DragEvent) => e.dataTransfer.types.includes("Files");
+
   return (
-    <div>
+    <div
+      className="relative"
+      // A file dragged onto the page opens the import with it.
+      onDragOver={(e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault(); // never let the browser open the file instead
+        if (importing) return;
+        e.dataTransfer.dropEffect = "copy";
+        setFileOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFileOver(false);
+      }}
+      onDrop={(e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        setFileOver(false);
+        if (importing) return; // the dialog's own drop zone handles it
+        const file = e.dataTransfer.files[0];
+        if (!file) return;
+        void loadImportFile(file, items).then((loaded) => {
+          setDropped((d) => ({ n: d.n + 1, loaded }));
+          setImporting(true);
+        });
+      }}
+    >
+      {fileOver && (
+        <div
+          aria-hidden
+          className="pointer-events-none absolute -inset-3 z-20 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-primary bg-background/85 text-sm font-medium backdrop-blur-[2px]"
+        >
+          <FileUp className="size-7 text-primary" />
+          Datei loslassen, um Attraktionen zu importieren
+        </div>
+      )}
       <div className="flex items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Attraktionen</h1>
           <p className="mt-1 text-sm text-muted-foreground">Potenzielle Partner, Kontakte und Follow-ups.</p>
         </div>
-        <Button className="h-8 shrink-0" onClick={() => setCreating(true)}>
+        <div className="flex shrink-0 gap-2">
+          <Button variant="outline" className="h-8" onClick={() => setImporting(true)}>
+            <FileUp aria-hidden />
+            <span className="hidden sm:inline">Importieren</span>
+            <span className="sr-only sm:hidden">Importieren</span>
+          </Button>
+          <Button className="h-8" onClick={() => setCreating(true)}>
           <Plus aria-hidden />
           <span className="hidden sm:inline">Attraktion hinzufügen</span>
           <span className="sm:hidden">Neu</span>
-        </Button>
+          </Button>
+        </div>
       </div>
 
       <dl className="mt-5 flex gap-8">
@@ -275,6 +323,15 @@ export function AttractionsView({
           </table>
         </div>
       )}
+
+      <ImportAttractionsDialog
+        key={dropped.n}
+        open={importing}
+        onOpenChange={setImporting}
+        existing={items}
+        initial={dropped.loaded}
+        onImported={upsert}
+      />
 
       <CreateAttractionDialog
         open={creating}
